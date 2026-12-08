@@ -22,6 +22,17 @@ def check_password(plain):
         raise ValueError(PASSWORD_CHARS_ERROR)
 
 
+ROLES = ("admin", "staff")
+
+
+def parse_role(text):
+    """Return "admin" or "staff" (any case, spaces trimmed)."""
+    role = text.strip().lower()
+    if role not in ROLES:
+        raise ValueError(f"unknown role '{text}'. Choose from: {', '.join(ROLES)}")
+    return role
+
+
 def normalize_email(text):
     """Emails are stored and compared trimmed and lowercase."""
     return text.strip().lower()
