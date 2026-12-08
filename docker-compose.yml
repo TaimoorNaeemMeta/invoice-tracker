@@ -1,0 +1,32 @@
+# Runs the PostgreSQL database for the invoice tracker.
+# Start:  docker compose up -d      Stop:  docker compose down
+# The user, password and database name come from the .env file.
+
+# A fixed project name, so the container and volume are called invoice-tracker-*
+# whatever the folder is called.
+name: invoice-tracker
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      # Port 5433 on this computer -> port 5432 inside the container.
+      # 5432 on this computer is already used by the expense tracker's database.
+      - "5433:5432"
+    volumes:
+      # The data lives in a Docker volume, so it survives "docker compose down".
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, when the volume is first created: makes the test database.
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  pgdata:
