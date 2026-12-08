@@ -13,6 +13,7 @@ import psycopg
 import pytest
 from dotenv import dotenv_values
 
+import security
 import storage
 
 ENV_FILE = Path(__file__).parent.parent / ".env"
@@ -40,3 +41,54 @@ def database_url():
         pytest.fail(f"Can't reach the test database. Run: docker compose up -d\n{error}")
 
     return test_url
+
+
+# A fixed secret just for the tests (not the one in .env).
+TEST_JWT_SECRET = "test-secret-that-is-at-least-32-characters-long"
+
+
+@pytest.fixture(autouse=True)
+def jwt_secret(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    return TEST_JWT_SECRET
+
+
+@pytest.fixture
+def client(database_url):
+    """A test client for the API that uses the TEST database.
+
+    Not used as a with-block, so the app's startup (which reads
+    DATABASE_URL) does not run.
+    """
+    from fastapi.testclient import TestClient
+
+    from api import app
+
+    app.dependency_overrides[security.get_database_url] = lambda: database_url
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def make_user(database_url, client, role, email, name, password="correct-horse-battery"):
+    """Create a user straight in the database (no audit row), then log in."""
+    user = storage.create_user(
+        database_url, email, name, role, security.hash_password(password)
+    )
+    response = client.post("/auth/login", json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+    token = response.json()["access_token"]
+    return {
+        "user": user,
+        "password": password,
+        "headers": {"Authorization": f"Bearer {token}"},
+    }
+
+
+@pytest.fixture
+def admin(database_url, client):
+    return make_user(database_url, client, "admin", "admin@example.com", "Ada Admin")
+
+
+@pytest.fixture
+def staff(database_url, client):
+    return make_user(database_url, client, "staff", "sam@example.com", "Sam Staff")

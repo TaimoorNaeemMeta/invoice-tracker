@@ -85,3 +85,55 @@ def init_db(database_url):
     with connect(database_url) as connection:
         for sql in CREATE_TABLES:
             connection.execute(sql)
+
+
+# ---------------------------------------------------------------- users
+
+USER_COLUMNS = "id, email, name, role, password_hash, is_active, created_at"
+
+
+def create_user(database_url, email, name, role, password_hash):
+    """Insert a user and return it as a dict. Writes NO audit row.
+
+    Only create_admin.py and the test fixtures use this. The email must
+    already be trimmed and lowercase. A taken email raises
+    psycopg.errors.UniqueViolation; the caller turns that into a message.
+    """
+    with connect(database_url) as connection:
+        return connection.execute(
+            f"INSERT INTO users (email, name, role, password_hash) "
+            f"VALUES (%s, %s, %s, %s) RETURNING {USER_COLUMNS}",
+            (email, name, role, password_hash),
+        ).fetchone()
+
+
+def get_user(database_url, user_id):
+    """Return the user with this id as a dict, or None."""
+    with connect(database_url) as connection:
+        return connection.execute(
+            f"SELECT {USER_COLUMNS} FROM users WHERE id = %s", (user_id,)
+        ).fetchone()
+
+
+def get_user_by_email(database_url, email):
+    """Return the user with this email (ignoring case), or None."""
+    with connect(database_url) as connection:
+        return connection.execute(
+            f"SELECT {USER_COLUMNS} FROM users WHERE email = lower(%s)",
+            (email.strip(),),
+        ).fetchone()
+
+
+# ---------------------------------------------------------------- audit
+
+def log_login(database_url, user_id, user_email, ok):
+    """Write the audit row for one login attempt (SPEC.md section 6.1).
+
+    user_id is None when nobody has the email that was tried.
+    """
+    with connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO audit_log (user_id, user_email, action, entity_type, entity_id) "
+            "VALUES (%s, %s, %s, 'user', %s)",
+            (user_id, user_email, "login" if ok else "login_failed", user_id),
+        )
