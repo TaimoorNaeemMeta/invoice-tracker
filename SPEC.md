@@ -6,7 +6,7 @@ A small web app for a team to record the invoices it sends to clients. Users log
 **Structure:** the same as the expense tracker: flat Python modules, raw SQL with `psycopg`, PostgreSQL in Docker with a separate test database, and a React + Vite + TypeScript page in `frontend/`.
 **Language:** Python 3.10 or newer. Node.js LTS for the frontend.
 
-**Python packages (the only ones allowed):** `fastapi`, `uvicorn`, `psycopg[binary]`, `python-dotenv`, `bcrypt` (password hashing), `PyJWT` (login tokens); `pytest` and `httpx` for tests only.
+**Python packages (the only ones allowed):** `fastapi`, `uvicorn`, `psycopg[binary]`, `python-dotenv`, `bcrypt` (password hashing), `PyJWT` (login tokens); `pytest` and `httpx2` for tests only (`httpx2` replaces `httpx`, which Starlette's `TestClient` has deprecated; `httpx2` needs Python 3.11 or newer).
 **npm packages (the only ones allowed):** `react`, `react-dom`, `react-router-dom`; for building only: `vite`, `@vitejs/plugin-react`, `typescript`, `@types/react`, `@types/react-dom`.
 
 This spec is the source of truth. Error messages, status codes and test cases must match it **character for character**.
@@ -494,7 +494,7 @@ TOKEN_HOURS=8
 copy .env.example .env
 docker compose up -d
 python -m venv .venv && .venv\Scripts\activate
-pip install fastapi uvicorn "psycopg[binary]" python-dotenv bcrypt PyJWT pytest httpx
+pip install fastapi uvicorn "psycopg[binary]" python-dotenv bcrypt PyJWT pytest httpx2
 python create_admin.py you@example.com "Your Name"
 uvicorn api:app --reload                # http://127.0.0.1:8000/docs
 cd frontend && npm install && npm run dev   # http://localhost:5173
