@@ -4,6 +4,9 @@ section 7, and api.py turns that into a 400 response.
 Nothing in this file prints anything or knows about HTTP.
 """
 
+import re
+from datetime import date
+
 PASSWORD_LENGTH_ERROR = "password must be 8 to 64 characters."
 PASSWORD_CHARS_ERROR = "password contains characters that can't be used; try a different one."
 EMAIL_ERROR = "email must look like name@example.com."
@@ -43,3 +46,64 @@ def check_email(text):
     parts = text.split("@")
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ValueError(EMAIL_ERROR)
+
+
+def clean_client_name(text):
+    """Return the name trimmed; it must then be 1 to 200 characters."""
+    name = text.strip()
+    if not 1 <= len(name) <= 200:
+        raise ValueError("client name must be 1 to 200 characters.")
+    return name
+
+
+def clean_client_email(text):
+    """A client's email is optional: "" means none. Otherwise it is checked."""
+    email = text.strip()
+    if email:
+        check_email(email)
+    return email
+
+
+# ---------------------------------------------------------------- invoices
+
+DATE_ERROR = "date must be YYYY-MM-DD, e.g. 2026-12-08"
+DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+STATUSES = ("draft", "sent", "paid", "void")
+
+
+def parse_date(text):
+    """Turn "2026-12-08" into a date. Only this exact shape is accepted."""
+    if not DATE_PATTERN.fullmatch(text):
+        raise ValueError(DATE_ERROR)
+    try:
+        return date.fromisoformat(text)
+    except ValueError:  # e.g. 2026-02-30
+        raise ValueError(DATE_ERROR)
+
+
+def parse_status(text):
+    """Return draft, sent, paid or void (any case, spaces trimmed)."""
+    status = text.strip().lower()
+    if status not in STATUSES:
+        raise ValueError(f"unknown status '{text}'. Choose from: {', '.join(STATUSES)}")
+    return status
+
+
+def parse_status_filter(text):
+    """Like parse_status, but the invoice list also accepts "overdue"."""
+    choices = STATUSES + ("overdue",)
+    status = text.strip().lower()
+    if status not in choices:
+        raise ValueError(f"unknown status '{text}'. Choose from: {', '.join(choices)}")
+    return status
+
+
+def check_description(text):
+    if len(text) > 500:
+        raise ValueError("description must be at most 500 characters.")
+    return text
+
+
+def check_due_date(issue_date, due_date):
+    if due_date < issue_date:
+        raise ValueError("due date can't be before the issue date.")

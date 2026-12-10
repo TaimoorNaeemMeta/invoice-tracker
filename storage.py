@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 import audit
+import validation
 
 
 class Conflict(Exception):
@@ -202,7 +203,331 @@ def update_user(database_url, actor, user_id, changes, password_hash=None):
         return user
 
 
+# ---------------------------------------------------------------- search
+
+def like_pattern(text):
+    """Turn search text into an ILIKE "contains" pattern.
+
+    %, _ and \\ are escaped first, so searching for "50%" only matches text
+    that really contains "50%". Use it with: ILIKE %s ESCAPE '\\'
+    """
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+# ---------------------------------------------------------------- clients
+
+CLIENT_SELECT = """
+    SELECT c.id, c.name, c.email, c.created_at, c.updated_at,
+           (SELECT count(*) FROM invoices i WHERE i.client_id = c.id)::int AS invoice_count
+    FROM clients c
+"""
+
+
+def _client(connection, client_id):
+    return connection.execute(CLIENT_SELECT + " WHERE c.id = %s", (client_id,)).fetchone()
+
+
+def _lock_client(connection, client_id):
+    """Lock the client row until the transaction ends; False if it's gone."""
+    row = connection.execute(
+        "SELECT id FROM clients WHERE id = %s FOR UPDATE", (client_id,)
+    ).fetchone()
+    return row is not None
+
+
+def _name_taken(name):
+    return Conflict(f"a client named '{name}' already exists.")
+
+
+def get_client(database_url, client_id):
+    """Return the client (with invoice_count), or None."""
+    if not 1 <= client_id <= MAX_ID:
+        return None
+    with connect(database_url) as connection:
+        return _client(connection, client_id)
+
+
+def list_clients(database_url, q, page, page_size):
+    """Return (clients on this page ordered by name, total matching).
+
+    q matches the name or email, ignoring case, anywhere in the text.
+    """
+    where, params = "", []
+    if q:
+        where = " WHERE c.name ILIKE %s ESCAPE '\\' OR c.email ILIKE %s ESCAPE '\\'"
+        params = [like_pattern(q)] * 2
+    with connect(database_url) as connection:
+        total = connection.execute(
+            "SELECT count(*) AS n FROM clients c" + where, params
+        ).fetchone()["n"]
+        clients = connection.execute(
+            CLIENT_SELECT + where + " ORDER BY lower(c.name), c.id LIMIT %s OFFSET %s",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+    return clients, total
+
+
+def add_client(database_url, actor, name, email):
+    """Create a client and its audit row together. Conflict if the name is taken."""
+    with connect(database_url) as connection, connection.transaction():
+        try:
+            client_id = connection.execute(
+                "INSERT INTO clients (name, email) VALUES (%s, %s) RETURNING id",
+                (name, email),
+            ).fetchone()["id"]
+        except psycopg.errors.UniqueViolation:
+            raise _name_taken(name)
+        client = _client(connection, client_id)
+        write_audit(
+            connection, actor, "create", "client", client_id,
+            audit.created(audit.client_fields(client)),
+        )
+        return client
+
+
+def update_client(database_url, actor, client_id, changes):
+    """Change name and/or email. No change means no audit row and the same
+    updated_at. Returns the client afterwards, or None if it doesn't exist."""
+    with connect(database_url) as connection, connection.transaction():
+        if not _lock_client(connection, client_id):
+            return None
+        old = _client(connection, client_id)
+        new = {**old, **changes}
+        details = audit.diff(audit.client_fields(old), audit.client_fields(new))
+        if not details:
+            return old
+        try:
+            connection.execute(
+                "UPDATE clients SET name = %s, email = %s, updated_at = now() WHERE id = %s",
+                (new["name"], new["email"], client_id),
+            )
+        except psycopg.errors.UniqueViolation:
+            raise _name_taken(new["name"])
+        write_audit(connection, actor, "update", "client", client_id, details)
+        return _client(connection, client_id)
+
+
+def delete_client(database_url, actor, client_id):
+    """Delete a client that has no invoices, with its audit row.
+
+    Returns the deleted client, None if it doesn't exist, or raises
+    Conflict if it still has invoices.
+    """
+    with connect(database_url) as connection, connection.transaction():
+        # The lock stops anyone adding an invoice to this client meanwhile.
+        if not _lock_client(connection, client_id):
+            return None
+        client = _client(connection, client_id)
+        if client["invoice_count"] > 0:
+            raise Conflict(
+                f"client '{client['name']}' has {client['invoice_count']} invoices; "
+                "delete or reassign them first."
+            )
+        connection.execute("DELETE FROM clients WHERE id = %s", (client_id,))
+        write_audit(
+            connection, actor, "delete", "client", client_id,
+            audit.deleted(audit.client_fields(client)),
+        )
+        return client
+
+
+# ---------------------------------------------------------------- invoices
+
+INVOICE_SELECT = """
+    SELECT i.id, i.number, i.client_id, c.name AS client_name,
+           i.issue_date, i.due_date, i.amount_pence, i.description, i.status,
+           i.created_by, u.name AS created_by_name, i.created_at, i.updated_at
+    FROM invoices i
+    JOIN clients c ON c.id = i.client_id
+    JOIN users u ON u.id = i.created_by
+"""
+
+NOT_DRAFT = "only draft invoices can be deleted; void it instead."
+
+
+def _invoice(connection, invoice_id):
+    return connection.execute(INVOICE_SELECT + " WHERE i.id = %s", (invoice_id,)).fetchone()
+
+
+def _lock_invoice(connection, invoice_id):
+    row = connection.execute(
+        "SELECT id FROM invoices WHERE id = %s FOR UPDATE", (invoice_id,)
+    ).fetchone()
+    return row is not None
+
+
+def _require_client(connection, client_id):
+    """Raise ValueError (a 400) unless the client exists.
+
+    FOR KEY SHARE stops the client being deleted before we commit.
+    """
+    row = None
+    if 1 <= client_id <= MAX_ID:
+        row = connection.execute(
+            "SELECT id FROM clients WHERE id = %s FOR KEY SHARE", (client_id,)
+        ).fetchone()
+    if row is None:
+        raise ValueError(f"no client with ID {client_id}.")
+
+
+def get_invoice(database_url, invoice_id):
+    """Return the invoice (with client and creator names), or None."""
+    if not 1 <= invoice_id <= MAX_ID:
+        return None
+    with connect(database_url) as connection:
+        return _invoice(connection, invoice_id)
+
+
+def add_invoice(database_url, actor, client_id, issue_date, due_date, amount_pence, description, status):
+    """Create an invoice with the next number (INV-0001, ...) and its audit row.
+
+    The values must already be checked. A missing client raises ValueError.
+    A number used by a failed or deleted invoice is never given out again.
+    """
+    with connect(database_url) as connection, connection.transaction():
+        _require_client(connection, client_id)
+        sequence = connection.execute("SELECT nextval('invoice_number_seq') AS n").fetchone()["n"]
+        invoice_id = connection.execute(
+            "INSERT INTO invoices (number, client_id, issue_date, due_date, amount_pence, "
+            "description, status, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (f"INV-{sequence:04d}", client_id, issue_date, due_date, amount_pence,
+             description, status, actor["id"]),
+        ).fetchone()["id"]
+        invoice = _invoice(connection, invoice_id)
+        write_audit(
+            connection, actor, "create", "invoice", invoice_id,
+            audit.created(audit.invoice_fields(invoice)),
+        )
+        return invoice
+
+
+def update_invoice(database_url, actor, invoice_id, changes):
+    """Apply the sent fields. The due date rule is checked on the resulting
+    pair of dates. No real change means no audit row and the same updated_at.
+    Returns the invoice afterwards, or None if it doesn't exist."""
+    with connect(database_url) as connection, connection.transaction():
+        if not _lock_invoice(connection, invoice_id):
+            return None
+        old = _invoice(connection, invoice_id)
+        new = {**old, **changes}
+        validation.check_due_date(new["issue_date"], new["due_date"])
+        details = audit.diff(audit.invoice_fields(old), audit.invoice_fields(new))
+        if not details:
+            return old
+        if "client_id" in details:
+            _require_client(connection, new["client_id"])
+        connection.execute(
+            "UPDATE invoices SET client_id = %s, issue_date = %s, due_date = %s, amount_pence = %s, "
+            "description = %s, status = %s, updated_at = now() WHERE id = %s",
+            (new["client_id"], new["issue_date"], new["due_date"], new["amount_pence"],
+             new["description"], new["status"], invoice_id),
+        )
+        write_audit(connection, actor, "update", "invoice", invoice_id, details)
+        return _invoice(connection, invoice_id)
+
+
+def delete_invoice(database_url, actor, invoice_id):
+    """Delete a draft invoice with its audit row and return it.
+
+    None if it doesn't exist; Conflict if it isn't a draft (nothing deleted).
+    """
+    with connect(database_url) as connection, connection.transaction():
+        if not _lock_invoice(connection, invoice_id):
+            return None
+        invoice = _invoice(connection, invoice_id)
+        if invoice["status"] != "draft":
+            raise Conflict(NOT_DRAFT)
+        connection.execute("DELETE FROM invoices WHERE id = %s", (invoice_id,))
+        write_audit(
+            connection, actor, "delete", "invoice", invoice_id,
+            audit.deleted(audit.invoice_fields(invoice)),
+        )
+        return invoice
+
+
+def _invoice_where(filters, today):
+    """Build the WHERE part of the invoice list from the filters.
+
+    filters may hold q, status (incl. "overdue"), client_id, issued_from and
+    issued_to; missing or None means "don't filter". today decides overdue.
+    """
+    clauses, params = [], []
+    if filters.get("q"):
+        clauses.append(
+            "(i.number ILIKE %s ESCAPE '\\' OR c.name ILIKE %s ESCAPE '\\' "
+            "OR i.description ILIKE %s ESCAPE '\\')"
+        )
+        params += [like_pattern(filters["q"])] * 3
+    status = filters.get("status")
+    if status == "overdue":
+        clauses.append("i.status = 'sent' AND i.due_date < %s")
+        params.append(today)
+    elif status:
+        clauses.append("i.status = %s")
+        params.append(status)
+    if filters.get("client_id") is not None:
+        clauses.append("i.client_id = %s")
+        params.append(filters["client_id"])
+    if filters.get("issued_from"):
+        clauses.append("i.issue_date >= %s")
+        params.append(filters["issued_from"])
+    if filters.get("issued_to"):
+        clauses.append("i.issue_date <= %s")
+        params.append(filters["issued_to"])
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    return where, params
+
+
+def list_invoices(database_url, filters, today, page=None, page_size=None):
+    """Return (invoices, total matching, sum of pence over ALL matches).
+
+    Ordered by issue date newest first, then id newest first. Without a
+    page, every matching invoice is returned (the CSV export uses that).
+    """
+    where, params = _invoice_where(filters, today)
+    from_part = " FROM invoices i JOIN clients c ON c.id = i.client_id"
+    order = " ORDER BY i.issue_date DESC, i.id DESC"
+    limit, limit_params = "", []
+    if page is not None:
+        limit, limit_params = " LIMIT %s OFFSET %s", [page_size, (page - 1) * page_size]
+    with connect(database_url) as connection:
+        totals = connection.execute(
+            "SELECT count(*) AS n, COALESCE(sum(i.amount_pence), 0)::bigint AS pence"
+            + from_part + where,
+            params,
+        ).fetchone()
+        rows = connection.execute(
+            INVOICE_SELECT + where + order + limit, [*params, *limit_params]
+        ).fetchall()
+    return rows, totals["n"], totals["pence"]
+
+
 # ---------------------------------------------------------------- audit
+
+AUDIT_FILTERS = ("entity_type", "entity_id", "user_id", "action")
+
+
+def list_audit(database_url, filters, page, page_size):
+    """Return (audit rows newest first, total matching). filters may hold
+    entity_type, entity_id, user_id and action; None means "don't filter"."""
+    clauses, params = [], []
+    for name in AUDIT_FILTERS:
+        if filters.get(name) is not None:
+            clauses.append(f"{name} = %s")  # name is from the fixed list above
+            params.append(filters[name])
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    with connect(database_url) as connection:
+        total = connection.execute(
+            "SELECT count(*) AS n FROM audit_log" + where, params
+        ).fetchone()["n"]
+        rows = connection.execute(
+            "SELECT * FROM audit_log" + where
+            + " ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+    return rows, total
+
 
 def write_audit(connection, actor, action, entity_type, entity_id, details):
     """Insert one audit row using the caller's connection.

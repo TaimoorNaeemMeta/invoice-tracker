@@ -13,6 +13,13 @@ from datetime import date
 # a new or changed password shows up as {"password": "changed"} instead.
 USER_FIELDS = ("email", "name", "role", "is_active")
 
+# created_at and updated_at are left out: they change on every save and
+# the audit row has its own created_at.
+CLIENT_FIELDS = ("name", "email")
+
+# number, created_at, updated_at and created_by are left out (SPEC.md 6.1).
+INVOICE_FIELDS = ("client_id", "issue_date", "due_date", "amount_pence", "description", "status")
+
 
 def _plain(value):
     """Make a value JSON-friendly: dates become "YYYY-MM-DD"."""
@@ -28,6 +35,14 @@ def fields(row, names):
 
 def user_fields(row):
     return fields(row, USER_FIELDS)
+
+
+def client_fields(row):
+    return fields(row, CLIENT_FIELDS)
+
+
+def invoice_fields(row):
+    return fields(row, INVOICE_FIELDS)
 
 
 def _same(a, b):

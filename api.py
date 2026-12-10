@@ -6,16 +6,19 @@ It returns JSON and never prints.
 
 import os
 from contextlib import asynccontextmanager
-from datetime import timezone
+from datetime import date, timedelta, timezone
 from functools import cache
 from math import ceil
 
 import bcrypt
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict
 
+import exports
+import money
 import security
 import storage
 import validation
@@ -35,6 +38,16 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Invoice Tracker", lifespan=lifespan)
+
+# Lets the Vite page on port 5173 call the API (SPEC.md section 5.5).
+# Content-Disposition is exposed so the page can read the CSV file name.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
+    expose_headers=["Content-Disposition"],
+)
 
 
 @app.exception_handler(ValueError)
@@ -209,3 +222,322 @@ def update_user(
     if user is None:  # deleted between the two queries
         raise HTTPException(404, f"no user with ID {target['id']}.")
     return user_out(user)
+
+
+# ---------------------------------------------------------------- clients
+
+class ClientIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    email: str = ""
+
+
+class ClientPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = None
+    email: str = None
+
+
+def client_out(client):
+    """The client object from SPEC.md section 5.3."""
+    return {
+        "id": client["id"],
+        "name": client["name"],
+        "email": client["email"],
+        "invoice_count": client["invoice_count"],
+        "created_at": iso_utc(client["created_at"]),
+        "updated_at": iso_utc(client["updated_at"]),
+    }
+
+
+def client_not_found(client_id):
+    return HTTPException(404, f"no client with ID {client_id}.")
+
+
+def existing_client(client_id: int, database_url: str = Depends(security.get_database_url)):
+    """Load the client in the URL, or 404 (before the body is checked)."""
+    client = storage.get_client(database_url, client_id)
+    if client is None:
+        raise client_not_found(client_id)
+    return client
+
+
+@app.get("/clients")
+def list_clients(
+    user: dict = Depends(security.current_user),
+    q: str = "",
+    page: int = PAGE,
+    page_size: int = PAGE_SIZE,
+    database_url: str = Depends(security.get_database_url),
+):
+    clients, total = storage.list_clients(database_url, q, page, page_size)
+    return page_out([client_out(client) for client in clients], total, page, page_size)
+
+
+@app.post("/clients", status_code=201)
+def create_client(
+    body: ClientIn,
+    user: dict = Depends(security.current_user),
+    database_url: str = Depends(security.get_database_url),
+):
+    name = validation.clean_client_name(body.name)
+    email = validation.clean_client_email(body.email)
+    return client_out(storage.add_client(database_url, user, name, email))
+
+
+@app.get("/clients/{client_id}")
+def get_client(
+    user: dict = Depends(security.current_user),
+    client: dict = Depends(existing_client),
+):
+    return client_out(client)
+
+
+@app.patch("/clients/{client_id}")
+def update_client(
+    body: ClientPatch,
+    user: dict = Depends(security.current_user),
+    client: dict = Depends(existing_client),
+    database_url: str = Depends(security.get_database_url),
+):
+    sent = body.model_dump(exclude_unset=True)
+    changes = {}
+    if "name" in sent:
+        changes["name"] = validation.clean_client_name(sent["name"])
+    if "email" in sent:
+        changes["email"] = validation.clean_client_email(sent["email"])
+    updated = storage.update_client(database_url, user, client["id"], changes)
+    if updated is None:
+        raise client_not_found(client["id"])
+    return client_out(updated)
+
+
+@app.delete("/clients/{client_id}")
+def delete_client(
+    admin: dict = Depends(security.require_admin),
+    client: dict = Depends(existing_client),
+    database_url: str = Depends(security.get_database_url),
+):
+    deleted = storage.delete_client(database_url, admin, client["id"])
+    if deleted is None:
+        raise client_not_found(client["id"])
+    return client_out(deleted)
+
+
+# ---------------------------------------------------------------- invoices
+
+def today():
+    """The server's local date. Overdue is worked out from it, never stored."""
+    return date.today()
+
+
+class InvoiceIn(BaseModel):
+    # amount is a string: a JSON number fails the type check with 422.
+    model_config = ConfigDict(extra="forbid")
+    client_id: int
+    amount: str
+    issue_date: str = None
+    due_date: str = None
+    description: str = ""
+    status: str = "draft"
+
+
+class InvoicePatch(BaseModel):
+    # number is not a field, so sending it gives 422 (extra="forbid").
+    model_config = ConfigDict(extra="forbid")
+    client_id: int = None
+    amount: str = None
+    issue_date: str = None
+    due_date: str = None
+    description: str = None
+    status: str = None
+
+
+def parse_amount(text):
+    """money.parse_amount, plus a cap: amount_pence is an INTEGER column, so
+    a bigger amount would make the database fail with a 500."""
+    pence = money.parse_amount(text)
+    if pence > storage.MAX_ID:
+        raise ValueError(money.AMOUNT_ERROR)
+    return pence
+
+
+def invoice_out(invoice, on_date):
+    """The invoice object from SPEC.md section 5.3."""
+    return {
+        "id": invoice["id"],
+        "number": invoice["number"],
+        "client": {"id": invoice["client_id"], "name": invoice["client_name"]},
+        "issue_date": invoice["issue_date"].isoformat(),
+        "due_date": invoice["due_date"].isoformat(),
+        "amount_pence": invoice["amount_pence"],
+        "amount_display": money.format_pence(invoice["amount_pence"]),
+        "description": invoice["description"],
+        "status": invoice["status"],
+        "is_overdue": invoice["status"] == "sent" and invoice["due_date"] < on_date,
+        "created_by": {"id": invoice["created_by"], "name": invoice["created_by_name"]},
+        "created_at": iso_utc(invoice["created_at"]),
+        "updated_at": iso_utc(invoice["updated_at"]),
+    }
+
+
+def invoice_not_found(invoice_id):
+    return HTTPException(404, f"no invoice with ID {invoice_id}.")
+
+
+def existing_invoice(invoice_id: int, database_url: str = Depends(security.get_database_url)):
+    """Load the invoice in the URL, or 404 (before the body is checked)."""
+    invoice = storage.get_invoice(database_url, invoice_id)
+    if invoice is None:
+        raise invoice_not_found(invoice_id)
+    return invoice
+
+
+def invoice_filters(
+    q: str = "",
+    status: str = "",
+    client_id: int | None = None,
+    issued_from: str = "",
+    issued_to: str = "",
+):
+    """The filters shared by the invoice list and the CSV export."""
+    return {
+        "q": q,
+        "status": validation.parse_status_filter(status) if status else None,
+        "client_id": client_id,
+        "issued_from": validation.parse_date(issued_from) if issued_from else None,
+        "issued_to": validation.parse_date(issued_to) if issued_to else None,
+    }
+
+
+@app.get("/invoices")
+def list_invoices(
+    user: dict = Depends(security.current_user),
+    filters: dict = Depends(invoice_filters),
+    page: int = PAGE,
+    page_size: int = PAGE_SIZE,
+    database_url: str = Depends(security.get_database_url),
+):
+    on_date = today()
+    invoices, total, total_pence = storage.list_invoices(database_url, filters, on_date, page, page_size)
+    result = page_out([invoice_out(i, on_date) for i in invoices], total, page, page_size)
+    result["total_pence"] = total_pence
+    result["total_display"] = money.format_pence(total_pence)
+    return result
+
+
+# Declared BEFORE /invoices/{invoice_id}, or "export.csv" would be read as an id.
+@app.get("/invoices/export.csv")
+def export_invoices(
+    user: dict = Depends(security.current_user),
+    filters: dict = Depends(invoice_filters),
+    database_url: str = Depends(security.get_database_url),
+):
+    on_date = today()
+    invoices, _, _ = storage.list_invoices(database_url, filters, on_date)
+    text = exports.invoices_csv(invoices, on_date)
+    return Response(
+        content=text.encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="invoices-{on_date.isoformat()}.csv"'},
+    )
+
+
+@app.post("/invoices", status_code=201)
+def create_invoice(
+    body: InvoiceIn,
+    user: dict = Depends(security.current_user),
+    database_url: str = Depends(security.get_database_url),
+):
+    on_date = today()
+    amount_pence = parse_amount(body.amount)
+    issue_date = validation.parse_date(body.issue_date) if body.issue_date is not None else on_date
+    due_date = (
+        validation.parse_date(body.due_date) if body.due_date is not None
+        else issue_date + timedelta(days=30)
+    )
+    validation.check_due_date(issue_date, due_date)
+    description = validation.check_description(body.description)
+    status = validation.parse_status(body.status)
+    invoice = storage.add_invoice(
+        database_url, user, body.client_id, issue_date, due_date, amount_pence, description, status
+    )
+    return invoice_out(invoice, on_date)
+
+
+@app.get("/invoices/{invoice_id}")
+def get_invoice(
+    user: dict = Depends(security.current_user),
+    invoice: dict = Depends(existing_invoice),
+):
+    return invoice_out(invoice, today())
+
+
+@app.patch("/invoices/{invoice_id}")
+def update_invoice(
+    body: InvoicePatch,
+    user: dict = Depends(security.current_user),
+    invoice: dict = Depends(existing_invoice),
+    database_url: str = Depends(security.get_database_url),
+):
+    sent = body.model_dump(exclude_unset=True)
+    changes = {}
+    if "client_id" in sent:
+        changes["client_id"] = sent["client_id"]
+    if "amount" in sent:
+        changes["amount_pence"] = parse_amount(sent["amount"])
+    if "issue_date" in sent:
+        changes["issue_date"] = validation.parse_date(sent["issue_date"])
+    if "due_date" in sent:
+        changes["due_date"] = validation.parse_date(sent["due_date"])
+    if "description" in sent:
+        changes["description"] = validation.check_description(sent["description"])
+    if "status" in sent:
+        changes["status"] = validation.parse_status(sent["status"])
+    updated = storage.update_invoice(database_url, user, invoice["id"], changes)
+    if updated is None:
+        raise invoice_not_found(invoice["id"])
+    return invoice_out(updated, today())
+
+
+@app.delete("/invoices/{invoice_id}")
+def delete_invoice(
+    admin: dict = Depends(security.require_admin),
+    invoice: dict = Depends(existing_invoice),
+    database_url: str = Depends(security.get_database_url),
+):
+    deleted = storage.delete_invoice(database_url, admin, invoice["id"])
+    if deleted is None:
+        raise invoice_not_found(invoice["id"])
+    return invoice_out(deleted, today())
+
+
+# ---------------------------------------------------------------- audit log (admin only)
+
+def audit_out(row):
+    return {
+        "id": row["id"],
+        "created_at": iso_utc(row["created_at"]),
+        "user_id": row["user_id"],
+        "user_email": row["user_email"],
+        "action": row["action"],
+        "entity_type": row["entity_type"],
+        "entity_id": row["entity_id"],
+        "details": row["details"],
+    }
+
+
+@app.get("/audit")
+def list_audit(
+    admin: dict = Depends(security.require_admin),
+    entity_type: str | None = None,
+    entity_id: int | None = None,
+    user_id: int | None = None,
+    action: str | None = None,
+    page: int = PAGE,
+    page_size: int = PAGE_SIZE,
+    database_url: str = Depends(security.get_database_url),
+):
+    filters = {"entity_type": entity_type, "entity_id": entity_id, "user_id": user_id, "action": action}
+    rows, total = storage.list_audit(database_url, filters, page, page_size)
+    return page_out([audit_out(row) for row in rows], total, page, page_size)

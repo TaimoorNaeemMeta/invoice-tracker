@@ -153,3 +153,29 @@ def test_require_admin_blocks_staff_and_lets_admin_in(admin, staff, database_url
     assert allowed.json() == {"id": admin["user"]["id"]}
 
     assert tiny_client.get("/admin-only").status_code == 401
+
+
+# A6: route guard. Every route except POST /auth/login must need a token.
+# A new endpoint someone forgot to protect makes this test fail.
+def test_every_route_except_login_needs_a_token(client):
+    import re
+
+    from fastapi.routing import APIRoute
+
+    from api import app
+
+    checked = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue  # FastAPI's own /docs and /openapi.json pages
+        path = re.sub(r"\{[^}]+\}", "1", route.path)
+        for method in route.methods:
+            if (method, route.path) == ("POST", "/auth/login"):
+                continue
+            response = client.request(method, path)
+            assert response.status_code == 401, f"{method} {route.path} answered {response.status_code}"
+            assert response.json() == {"detail": "not logged in."}
+            checked.append(f"{method} {route.path}")
+
+    # SPEC.md section 5.1 lists 17 endpoints; all but login are checked.
+    assert len(checked) == 16, checked

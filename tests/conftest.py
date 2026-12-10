@@ -53,6 +53,18 @@ def jwt_secret(monkeypatch):
     return TEST_JWT_SECRET
 
 
+@pytest.fixture(autouse=True)
+def fast_bcrypt(monkeypatch):
+    """Tests only: hash with 4 rounds instead of the default 12.
+
+    The hashes are still real bcrypt; they are just quick to make and
+    check, which keeps the many logged-in tests fast. The app itself
+    is not changed.
+    """
+    real_gensalt = security.bcrypt.gensalt
+    monkeypatch.setattr(security.bcrypt, "gensalt", lambda: real_gensalt(rounds=4))
+
+
 @pytest.fixture
 def client(database_url):
     """A test client for the API that uses the TEST database.
@@ -92,3 +104,35 @@ def admin(database_url, client):
 @pytest.fixture
 def staff(database_url, client):
     return make_user(database_url, client, "staff", "sam@example.com", "Sam Staff")
+
+
+@pytest.fixture
+def make_client(client, admin):
+    """make_client("Acme Ltd") creates a client through the API as admin."""
+
+    def make(name, email=""):
+        response = client.post("/clients", json={"name": name, "email": email}, headers=admin["headers"])
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    return make
+
+
+@pytest.fixture
+def make_invoice(client, admin, make_client):
+    """make_invoice(amount="12.50", status="sent", ...) creates an invoice
+    through the API as admin. Without client_id it uses a client called
+    "Acme Ltd", made on first use. amount defaults to "100.00"."""
+    default_client = {}
+
+    def make(**fields):
+        if "client_id" not in fields:
+            if not default_client:
+                default_client.update(make_client("Acme Ltd"))
+            fields["client_id"] = default_client["id"]
+        fields.setdefault("amount", "100.00")
+        response = client.post("/invoices", json=fields, headers=admin["headers"])
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    return make
