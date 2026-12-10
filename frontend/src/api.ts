@@ -148,3 +148,196 @@ export function login(email: string, password: string): Promise<LoginResponse> {
 export function getMe(): Promise<User> {
   return request<User>("/auth/me");
 }
+
+// ---------------------------------------------------------------- paging
+
+// Every list endpoint answers in this shape (SPEC.md section 5.2).
+export interface Paged<T> {
+  items: T[];
+  page: number;
+  page_size: number;
+  total: number;
+  pages: number;
+}
+
+// Build "?a=1&b=x", leaving out empty values.
+function query(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") {
+      search.set(key, String(value));
+    }
+  }
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
+// ---------------------------------------------------------------- users (admin only)
+
+export interface NewUser {
+  email: string;
+  name: string;
+  role: Role;
+  password: string;
+}
+
+export type UserChanges = Partial<{ name: string; role: Role; is_active: boolean; password: string }>;
+
+export function listUsers(page: number): Promise<Paged<User>> {
+  return request<Paged<User>>(`/users${query({ page })}`);
+}
+
+export function createUser(user: NewUser): Promise<User> {
+  return request<User>("/users", { method: "POST", body: user });
+}
+
+export function updateUser(id: number, changes: UserChanges): Promise<User> {
+  return request<User>(`/users/${id}`, { method: "PATCH", body: changes });
+}
+
+// ---------------------------------------------------------------- clients
+
+export interface Client {
+  id: number;
+  name: string;
+  email: string;
+  invoice_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ClientChanges = Partial<{ name: string; email: string }>;
+
+export function listClients(q: string, page: number, pageSize?: number): Promise<Paged<Client>> {
+  return request<Paged<Client>>(`/clients${query({ q, page, page_size: pageSize })}`);
+}
+
+export function createClient(name: string, email: string): Promise<Client> {
+  return request<Client>("/clients", { method: "POST", body: { name, email } });
+}
+
+export function updateClient(id: number, changes: ClientChanges): Promise<Client> {
+  return request<Client>(`/clients/${id}`, { method: "PATCH", body: changes });
+}
+
+export function deleteClient(id: number): Promise<Client> {
+  return request<Client>(`/clients/${id}`, { method: "DELETE" });
+}
+
+// ---------------------------------------------------------------- audit log (admin only)
+
+export interface AuditRow {
+  id: number;
+  created_at: string;
+  user_id: number | null;
+  user_email: string;
+  action: string;
+  entity_type: string;
+  entity_id: number | null;
+  // {"field": [old, new]}, or {"password": "changed"}.
+  details: Record<string, unknown>;
+}
+
+export interface AuditFilters {
+  entity_type?: string;
+  entity_id?: string;
+  user_id?: string;
+  action?: string;
+}
+
+export function listAudit(filters: AuditFilters, page: number): Promise<Paged<AuditRow>> {
+  return request<Paged<AuditRow>>(`/audit${query({ ...filters, page })}`);
+}
+
+// Every client, for the drop-downs: fetched 100 at a time until done.
+export async function allClients(): Promise<Client[]> {
+  const clients: Client[] = [];
+  for (let page = 1; ; page++) {
+    const result = await listClients("", page, 100);
+    clients.push(...result.items);
+    if (page >= result.pages) return clients;
+  }
+}
+
+// ---------------------------------------------------------------- invoices
+
+export type Status = "draft" | "sent" | "paid" | "void";
+export const STATUSES: Status[] = ["draft", "sent", "paid", "void"];
+
+export interface Invoice {
+  id: number;
+  number: string;
+  client: { id: number; name: string };
+  issue_date: string;
+  due_date: string;
+  amount_pence: number;
+  amount_display: string;
+  description: string;
+  status: Status;
+  is_overdue: boolean;
+  created_by: { id: number; name: string };
+  created_at: string;
+  updated_at: string;
+}
+
+// The list also carries the total over ALL matching invoices.
+export interface InvoiceList extends Paged<Invoice> {
+  total_pence: number;
+  total_display: string;
+}
+
+// Filter values exactly as in the URL; "" means "not set".
+export interface InvoiceFilters {
+  q: string;
+  status: string; // a Status or "overdue"
+  client_id: string;
+  issued_from: string;
+  issued_to: string;
+}
+
+// The amount is a string ("1200.00"): the page never does money maths.
+export type InvoiceFields = Partial<{
+  client_id: number;
+  amount: string;
+  issue_date: string;
+  due_date: string;
+  description: string;
+  status: Status;
+}>;
+
+export function listInvoices(filters: InvoiceFilters, page: number): Promise<InvoiceList> {
+  return request<InvoiceList>(`/invoices${query({ ...filters, page })}`);
+}
+
+export function getInvoice(id: number): Promise<Invoice> {
+  return request<Invoice>(`/invoices/${id}`);
+}
+
+export function createInvoice(fields: InvoiceFields): Promise<Invoice> {
+  return request<Invoice>("/invoices", { method: "POST", body: fields });
+}
+
+export function updateInvoice(id: number, changes: InvoiceFields): Promise<Invoice> {
+  return request<Invoice>(`/invoices/${id}`, { method: "PATCH", body: changes });
+}
+
+export function deleteInvoice(id: number): Promise<Invoice> {
+  return request<Invoice>(`/invoices/${id}`, { method: "DELETE" });
+}
+
+// Download the CSV for these filters. A plain link can't send the token,
+// so fetch it and save it through a Blob. The file name comes from the
+// Content-Disposition header (the API exposes it through CORS).
+export async function exportInvoices(filters: InvoiceFilters): Promise<void> {
+  const response = await send(`/invoices/export.csv${query({ ...filters })}`);
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "invoices.csv";
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}

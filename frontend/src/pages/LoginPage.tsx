@@ -4,6 +4,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { errorMessage } from "../api";
 import { useAuth } from "../auth";
+import { ErrorText } from "../ui";
 
 export default function LoginPage() {
   const { user, checking, logIn } = useAuth();
@@ -64,7 +65,7 @@ export default function LoginPage() {
             required
           />
         </label>
-        {error && <p className="error">{error}</p>}
+        <ErrorText message={error} />
         <button type="submit" disabled={busy}>
           {busy ? "Logging in…" : "Log in"}
         </button>
