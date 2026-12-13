@@ -2,7 +2,7 @@
 name: done-check
 description: Read-only check of the project against SPEC.md section 14 ("Done when"). Runs the tests and the frontend build, checks .env is not tracked, looks for leftover placeholder text, and reports a pass/fail table.
 disable-model-invocation: true
-allowed-tools: Read, Grep, Glob, Bash(python -m pytest*), Bash(npm run build*), Bash(git status*), Bash(git ls-files*), Bash(docker compose ps*)
+allowed-tools: Read, Grep, Glob, PowerShell(.\.venv\Scripts\python.exe -m pytest*), Bash(npm run build*), Bash(git status*), Bash(git ls-files*), Bash(docker compose ps*)
 ---
 
 # Done check
@@ -20,7 +20,7 @@ Check the project against **SPEC.md section 14 ("Done when")** and report a pass
 
 Run the commands from the project root. Run steps 1-4 even if an earlier one fails.
 
-1. **Tests:** `python -m pytest -q`
+1. **Tests:** `.\.venv\Scripts\python.exe -m pytest -q` (run it in PowerShell)
    - Needs `docker compose up -d`. If the database can't be reached, mark tests as FAIL and say so; do not start Docker yourself.
    - Note the passed/failed counts and the names of any failing tests.
 2. **Frontend build:** `npm run build` with `frontend` as the working directory (e.g. `npm --prefix frontend run build`).
