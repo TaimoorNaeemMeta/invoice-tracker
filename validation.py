@@ -9,6 +9,7 @@ from datetime import date, timedelta
 
 PASSWORD_LENGTH_ERROR = "password must be 8 to 64 characters."
 PASSWORD_CHARS_ERROR = "password contains characters that can't be used; try a different one."
+TEXT_ERROR = "text contains characters that can't be used."
 EMAIL_ERROR = "email must look like name@example.com."
 
 
