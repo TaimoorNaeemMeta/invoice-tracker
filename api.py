@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import date, timezone
 from functools import cache
 from math import ceil
+from typing import Annotated
 
 import bcrypt
 from dotenv import load_dotenv
@@ -18,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
 
 import exports
 import money
@@ -118,6 +119,19 @@ PAGE = Query(1, ge=1)
 PAGE_SIZE = Query(20, ge=1, le=100)
 
 
+def refuse_nul(text):
+    # An HTTPException, because Pydantic would turn a ValueError into a 422.
+    if "\x00" in text:
+        raise HTTPException(400, validation.TEXT_ERROR)
+    return text
+
+
+# Use Text, not str, for every text field, search and filter: PostgreSQL text
+# can't hold a NUL character, so one would end in a 500. Only passwords and the
+# login stay str, because they have their own answers (SPEC.md section 7).
+Text = Annotated[str, AfterValidator(refuse_nul)]
+
+
 def page_out(items, total, page, page_size):
     return {
         "items": items,
@@ -194,9 +208,9 @@ def me(user: dict = Depends(security.current_user)):
 
 class UserIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    email: str
-    name: str
-    role: str
+    email: Text
+    name: Text
+    role: Text
     password: str
 
 
@@ -204,8 +218,8 @@ class UserPatch(BaseModel):
     # Fields left out are not changed. The default None is never checked,
     # but a None that is SENT fails the type check, so null gives 422.
     model_config = ConfigDict(extra="forbid")
-    name: str = None
-    role: str = None
+    name: Text = None
+    role: Text = None
     is_active: bool = None
     password: str = None
 
@@ -277,14 +291,14 @@ def update_user(
 
 class ClientIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str
-    email: str = ""
+    name: Text
+    email: Text = ""
 
 
 class ClientPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = None
-    email: str = None
+    name: Text = None
+    email: Text = None
 
 
 def client_out(client):
@@ -314,7 +328,7 @@ def existing_client(client_id: int, database_url: str = Depends(security.get_dat
 @app.get("/clients")
 def list_clients(
     user: dict = Depends(security.current_user),
-    q: str = "",
+    q: Text = "",
     page: int = PAGE,
     page_size: int = PAGE_SIZE,
     database_url: str = Depends(security.get_database_url),
@@ -384,22 +398,22 @@ class InvoiceIn(BaseModel):
     # amount is a string: a JSON number fails the type check with 422.
     model_config = ConfigDict(extra="forbid")
     client_id: int
-    amount: str
-    issue_date: str = None
-    due_date: str = None
-    description: str = ""
-    status: str = "draft"
+    amount: Text
+    issue_date: Text = None
+    due_date: Text = None
+    description: Text = ""
+    status: Text = "draft"
 
 
 class InvoicePatch(BaseModel):
     # number is not a field, so sending it gives 422 (extra="forbid").
     model_config = ConfigDict(extra="forbid")
     client_id: int = None
-    amount: str = None
-    issue_date: str = None
-    due_date: str = None
-    description: str = None
-    status: str = None
+    amount: Text = None
+    issue_date: Text = None
+    due_date: Text = None
+    description: Text = None
+    status: Text = None
 
 
 def parse_amount(text):
@@ -443,11 +457,11 @@ def existing_invoice(invoice_id: int, database_url: str = Depends(security.get_d
 
 
 def invoice_filters(
-    q: str = "",
-    status: str = "",
+    q: Text = "",
+    status: Text = "",
     client_id: int | None = None,
-    issued_from: str = "",
-    issued_to: str = "",
+    issued_from: Text = "",
+    issued_to: Text = "",
 ):
     """The filters shared by the invoice list and the CSV export."""
     return {
@@ -582,10 +596,10 @@ def audit_out(row):
 @app.get("/audit")
 def list_audit(
     admin: dict = Depends(security.require_admin),
-    entity_type: str | None = None,
+    entity_type: Text | None = None,
     entity_id: int | None = None,
     user_id: int | None = None,
-    action: str | None = None,
+    action: Text | None = None,
     page: int = PAGE,
     page_size: int = PAGE_SIZE,
     database_url: str = Depends(security.get_database_url),

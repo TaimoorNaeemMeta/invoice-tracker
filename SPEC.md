@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 | number | not sent | The server sets it to `INV-` plus `nextval('invoice_number_seq')`, padded to 4 digits (`INV-0001`; `INV-12345` once past 9999). It can never be edited. A sequence number is not reused after a delete. |
 | client_id | required | Must be an existing client. |
 | issue_date | optional, default today | `YYYY-MM-DD` |
-| due_date | optional, default issue_date + 30 days | `YYYY-MM-DD`, not before issue_date |
+| due_date | optional, default issue_date + 30 days | `YYYY-MM-DD`, not before issue_date. If it is left out and the default would fall after `9999-12-31`, that is a bad date (section 7). |
 | amount | required | section 2.1 |
 | description | optional, default `""` | at most 500 characters |
 | status | optional, default `draft` | one of `draft`, `sent`, `paid`, `void`; case-insensitive, stored lowercase |
@@ -313,6 +313,7 @@ The response body is `{"detail": "<message>"}`. The messages below are exact.
 | token bad, expired, or its user is missing or inactive | 401 | `invalid or expired token.` |
 | wrong email or password, or inactive user, at login | 401 | `incorrect email or password.` |
 | staff calls an admin-only endpoint | 403 | `admin only.` |
+| a NUL character (`\u0000`) in any text field, search or filter, except passwords and the login | 400 | `text contains characters that can't be used.` |
 | bad amount | 400 | `amount must be a positive number with at most 2 decimals, e.g. 12.50` |
 | bad date | 400 | `date must be YYYY-MM-DD, e.g. 2026-12-08` |
 | due before issue | 400 | `due date can't be before the issue date.` |
@@ -333,6 +334,8 @@ The response body is `{"detail": "<message>"}`. The messages below are exact.
 | deleting an invoice that is `sent`, `paid` or `void` | 409 | `only draft invoices can be deleted; void it instead.` |
 | id in URL not found | 404 | `no invoice with ID 7.` / `no client with ID 7.` / `no user with ID 7.` |
 | wrong body shape, `null` or unknown field in PATCH, amount as a number, paging out of range | 422 | FastAPI's own list (no code needed) |
+
+Passwords and the login have their own answers to a NUL character: a new password gives the bcrypt message above, and a login gives the normal 401.
 
 The order of checks is: **401 → 403 → 404 → 422/400 → 409.** So a staff user deleting a missing invoice gets 403, not 404. The server never answers with a traceback.
 
