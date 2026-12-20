@@ -275,7 +275,7 @@ def test_empty_list_totals(staff, client):
     body = client.get("/invoices", headers=staff["headers"]).json()
     assert body == {
         "items": [], "page": 1, "page_size": 20, "total": 0, "pages": 0,
-        "total_pence": 0, "total_display": "£0.00",
+        "total_pence": 0, "total_display": "£0.00", "overdue_count": 0,
     }
 
 
@@ -284,6 +284,36 @@ def test_totals_follow_the_filter(staff, make_invoice, client):
     make_invoice(amount="5.00")
     body = client.get("/invoices?status=sent", headers=staff["headers"]).json()
     assert (body["total"], body["total_pence"]) == (1, 1000)
+
+
+def test_overdue_count_covers_all_pages_and_follows_the_filters(staff, make_client, make_invoice, client):
+    globex = make_client("Globex")
+    issued = iso(YESTERDAY - timedelta(days=30))
+    late = {"issue_date": issued, "due_date": iso(YESTERDAY), "status": "sent"}
+    for _ in range(3):
+        make_invoice(**late)
+    make_invoice(**late, client_id=globex["id"])
+    # Not overdue: wrong status, or due today.
+    for status in ("draft", "paid", "void"):
+        make_invoice(**{**late, "status": status})
+    make_invoice(issue_date=issued, due_date=iso(TODAY), status="sent")
+
+    def counts(**params):
+        response = client.get("/invoices", params=params, headers=staff["headers"])
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return len(body["items"]), body["total"], body["overdue_count"]
+
+    assert counts() == (8, 8, 4)
+    # The same count on every page, even one past the end.
+    assert counts(page=1, page_size=2) == (2, 8, 4)
+    assert counts(page=4, page_size=2) == (2, 8, 4)
+    assert counts(page=9, page_size=2) == (0, 8, 4)
+    # Only matching invoices are counted.
+    assert counts(client_id=globex["id"]) == (1, 1, 1)
+    assert counts(q="globex", status="sent") == (1, 1, 1)
+    assert counts(status="overdue", page_size=1) == (1, 4, 4)
+    assert counts(status="paid") == (1, 1, 0)
 
 
 # I8

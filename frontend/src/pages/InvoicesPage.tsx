@@ -214,7 +214,7 @@ export default function InvoicesPage() {
             <Pager page={page} pages={data.pages} onPage={setPage} />
             <span>
               {anyFilter ? "Filtered total" : "Total"}: <strong>{data.total_display}</strong> ({data.total}{" "}
-              {data.total === 1 ? "invoice" : "invoices"})
+              {data.total === 1 ? "invoice" : "invoices"}), {data.overdue_count} overdue
             </span>
           </div>
         </>

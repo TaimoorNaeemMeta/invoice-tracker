@@ -419,10 +419,13 @@ def list_invoices(
     database_url: str = Depends(security.get_database_url),
 ):
     on_date = today()
-    invoices, total, total_pence = storage.list_invoices(database_url, filters, on_date, page, page_size)
+    invoices, total, total_pence, overdue_count = storage.list_invoices(
+        database_url, filters, on_date, page, page_size
+    )
     result = page_out([invoice_out(i, on_date) for i in invoices], total, page, page_size)
     result["total_pence"] = total_pence
     result["total_display"] = money.format_pence(total_pence)
+    result["overdue_count"] = overdue_count
     return result
 
 
@@ -434,7 +437,7 @@ def export_invoices(
     database_url: str = Depends(security.get_database_url),
 ):
     on_date = today()
-    invoices, _, _ = storage.list_invoices(database_url, filters, on_date)
+    invoices, _, _, _ = storage.list_invoices(database_url, filters, on_date)
     text = exports.invoices_csv(invoices, on_date)
     return Response(
         content=text.encode("utf-8-sig"),
