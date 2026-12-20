@@ -316,6 +316,24 @@ def test_overdue_count_covers_all_pages_and_follows_the_filters(staff, make_clie
     assert counts(status="paid") == (1, 1, 0)
 
 
+def test_overdue_count_follows_the_issue_date_filters(staff, make_invoice, client):
+    for issued in ("2026-01-01", "2026-01-15", "2026-02-01"):
+        make_invoice(issue_date=issued, due_date="2026-02-10", status="sent")
+    make_invoice(issue_date="2026-01-15", due_date="2026-02-10", status="paid")
+
+    def counts(**params):
+        response = client.get("/invoices", params=params, headers=staff["headers"])
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return body["total"], body["overdue_count"]
+
+    # Inclusive at both ends, alone and combined.
+    assert counts(issued_from="2026-01-15") == (3, 2)
+    assert counts(issued_to="2026-01-15") == (3, 2)
+    assert counts(issued_from="2026-01-15", issued_to="2026-01-15") == (2, 1)
+    assert counts(issued_from="2026-02-02") == (0, 0)
+
+
 # I8
 def test_staff_cannot_delete(staff, make_invoice, client):
     invoice = make_invoice()
