@@ -4,17 +4,20 @@ Run it with:  uvicorn api:app --reload   (docs at http://127.0.0.1:8000/docs)
 It returns JSON and never prints.
 """
 
+import json
 import os
 from contextlib import asynccontextmanager
-from datetime import date, timedelta, timezone
+from datetime import date, timezone
 from functools import cache
 from math import ceil
 
 import bcrypt
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict
 
 import exports
@@ -37,7 +40,52 @@ async def lifespan(app):
     yield
 
 
+class LateJsonRequest(Request):
+    """A request that remembers malformed JSON instead of raising at once."""
+
+    json_error = None
+
+    async def json(self):
+        try:
+            return await super().json()
+        except (ValueError, RecursionError) as error:  # not JSON, not UTF-8, or nested too deep
+            self.json_error = error
+            return None  # counts as a missing body, so it still ends in a 422
+
+
+class LateJsonRoute(APIRoute):
+    """Report malformed JSON only after the 401, 403 and 404 checks.
+
+    FastAPI reads the body before it runs the dependencies, so it would
+    answer 422 first. SPEC.md section 7 wants 401 -> 403 -> 404 -> 422.
+    """
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def late_json_handler(request: Request):
+            request = LateJsonRequest(request.scope, request.receive)
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                error = request.json_error
+                if error is None:
+                    raise
+                # The same shape as FastAPI's own malformed JSON error.
+                is_json_error = isinstance(error, json.JSONDecodeError)
+                raise RequestValidationError([{
+                    "type": "json_invalid",
+                    "loc": ("body", error.pos if is_json_error else 0),
+                    "msg": "JSON decode error",
+                    "input": {},
+                    "ctx": {"error": error.msg if is_json_error else "Body can't be read as JSON"},
+                }])
+
+        return late_json_handler
+
+
 app = FastAPI(title="Invoice Tracker", lifespan=lifespan)
+app.router.route_class = LateJsonRoute  # must be set before the endpoints below
 
 # Lets the Vite page on port 5173 call the API (SPEC.md section 5.5).
 # Content-Disposition is exposed so the page can read the CSV file name.
@@ -190,9 +238,10 @@ def create_user(
 ):
     email = validation.normalize_email(body.email)
     validation.check_email(email)
+    name = validation.clean_user_name(body.name)
     role = validation.parse_role(body.role)
     password_hash = security.hash_password(body.password)
-    user = storage.add_user(database_url, admin, email, body.name.strip(), role, password_hash)
+    user = storage.add_user(database_url, admin, email, name, role, password_hash)
     return user_out(user)
 
 
@@ -206,7 +255,7 @@ def update_user(
     sent = body.model_dump(exclude_unset=True)
     changes = {}
     if "name" in sent:
-        changes["name"] = sent["name"].strip()
+        changes["name"] = validation.clean_user_name(sent["name"])
     if "role" in sent:
         changes["role"] = validation.parse_role(sent["role"])
     if "is_active" in sent:
@@ -457,7 +506,7 @@ def create_invoice(
     issue_date = validation.parse_date(body.issue_date) if body.issue_date is not None else on_date
     due_date = (
         validation.parse_date(body.due_date) if body.due_date is not None
-        else issue_date + timedelta(days=30)
+        else validation.default_due_date(issue_date)
     )
     validation.check_due_date(issue_date, due_date)
     description = validation.check_description(body.description)

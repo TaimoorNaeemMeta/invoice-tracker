@@ -5,7 +5,7 @@ Nothing in this file prints anything or knows about HTTP.
 """
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 PASSWORD_LENGTH_ERROR = "password must be 8 to 64 characters."
 PASSWORD_CHARS_ERROR = "password contains characters that can't be used; try a different one."
@@ -46,6 +46,14 @@ def check_email(text):
     parts = text.split("@")
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ValueError(EMAIL_ERROR)
+
+
+def clean_user_name(text):
+    """Return the name trimmed; it must not be empty then."""
+    name = text.strip()
+    if not name:
+        raise ValueError("user name can't be empty.")
+    return name
 
 
 def clean_client_name(text):
@@ -102,6 +110,14 @@ def check_description(text):
     if len(text) > 500:
         raise ValueError("description must be at most 500 characters.")
     return text
+
+
+def default_due_date(issue_date):
+    """30 days after the issue date. Python has no dates after 9999-12-31."""
+    try:
+        return issue_date + timedelta(days=30)
+    except OverflowError:
+        raise ValueError(DATE_ERROR)
 
 
 def check_due_date(issue_date, due_date):

@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 **Client:** `name` is required, 1–200 characters after trimming, and unique ignoring case. `email` is optional. When given, it must contain one `@` with text on both sides (no other email checking).
 
-**User:** `email` is required, unique, and stored lowercase. `name` is required. `role` is `admin` or `staff`. `password` is 8 to 64 characters and must be something bcrypt can hash (section 3.1).
+**User:** `email` is required, unique, and stored lowercase. `name` is required and can't be empty after trimming. `role` is `admin` or `staff`. `password` is 8 to 64 characters and must be something bcrypt can hash (section 3.1).
 
 ---
 
@@ -293,6 +293,7 @@ This works as in the expense tracker. `CORSMiddleware` with `allow_origins=["htt
 - Fields in `details` use the **database column names** (`amount_pence`, `client_id`, `status`, ...). Dates are written as `YYYY-MM-DD` strings.
 - **Passwords:** `password_hash` never appears in the audit log. When a password is set or changed, `details` holds `"password": "changed"`.
 - `number`, `created_at`, `updated_at` and `created_by` are left out of `details` for invoices. (`number` is on the row and can be found through `entity_id`.)
+- `created_at` and `updated_at` are left out of `details` for clients and users too.
 
 ### 6.2 How it is written
 
@@ -322,6 +323,7 @@ The response body is `{"detail": "<message>"}`. The messages below are exact.
 | client name empty or over 200 | 400 | `client name must be 1 to 200 characters.` |
 | client name taken (ignoring case) | 409 | `a client named 'Acme Ltd' already exists.` (the name as typed) |
 | bad email (client or user) | 400 | `email must look like name@example.com.` |
+| user name empty after trimming | 400 | `user name can't be empty.` |
 | user email taken | 409 | `a user with email sam@example.com already exists.` |
 | password shorter than 8 or longer than 64 characters | 400 | `password must be 8 to 64 characters.` |
 | password bcrypt can't hash (over 72 bytes in UTF-8, or a NUL character) | 400 | `password contains characters that can't be used; try a different one.` |
@@ -390,7 +392,7 @@ Run them with `python -m pytest`. Tests use `TEST_DATABASE_URL` and never touch 
 **`test_api_users.py`**
 - U1 An admin creates a staff user (201, and the password is not in the response). The new user can log in.
 - U2 Staff calling `GET /users`, `POST /users` and `PATCH /users/1` get 403 `admin only.`
-- U3 A duplicate email gives 409, with the email matched ignoring case. An unknown role gives 400.
+- U3 A duplicate email gives 409, with the email matched ignoring case. An unknown role gives 400. An empty or blank name gives 400 `user name can't be empty.`, on both `POST /users` and `PATCH /users/{id}`.
 - U3b Password length and bcrypt limits, on both `POST /users` and `PATCH /users/{id}`:
   - 7 and 65 characters give 400 `password must be 8 to 64 characters.`
   - 8 and 64 ASCII characters are accepted.

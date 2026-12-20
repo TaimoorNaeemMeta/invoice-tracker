@@ -362,6 +362,32 @@ def test_admin_cannot_delete_a_non_draft(admin, make_invoice, client, database_u
     assert "delete" not in audit_actions(database_url)
 
 
+@pytest.mark.parametrize("amount", ["12.5000000000000000000000000001", "1e999999"])
+def test_extreme_amounts_give_400_on_create_and_patch(admin, client, make_invoice, amount):
+    invoice = make_invoice()
+    body = {"client_id": invoice["client"]["id"], "amount": amount}
+    for response in (
+        client.post("/invoices", json=body, headers=admin["headers"]),
+        client.patch(f"/invoices/{invoice['id']}", json={"amount": amount}, headers=admin["headers"]),
+    ):
+        assert response.status_code == 400
+        assert response.json() == {
+            "detail": "amount must be a positive number with at most 2 decimals, e.g. 12.50"
+        }
+
+
+def test_default_due_date_past_year_9999_gives_400(admin, client, make_client):
+    body = {"client_id": make_client("Acme Ltd")["id"], "amount": "1.00", "issue_date": "9999-12-31"}
+
+    response = client.post("/invoices", json=body, headers=admin["headers"])
+    assert response.status_code == 400
+    assert response.json() == {"detail": "date must be YYYY-MM-DD, e.g. 2026-12-08"}
+
+    # With a due date there is nothing to work out, so the same day is fine.
+    body["due_date"] = "9999-12-31"
+    assert client.post("/invoices", json=body, headers=admin["headers"]).status_code == 201
+
+
 # I9
 @pytest.mark.parametrize("invoice_id", [7, 99999999999])
 def test_missing_id_is_404(admin, client, invoice_id):

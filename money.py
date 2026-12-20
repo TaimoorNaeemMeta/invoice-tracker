@@ -4,7 +4,7 @@ All money is stored as a whole number of pence (12.50 -> 1250) so that
 adding amounts up is always exact. Nothing in this file prints anything.
 """
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, Inexact, InvalidOperation, localcontext
 
 # The exact error text from SPEC.md section 4 (expenses.py adds "Error: ").
 AMOUNT_ERROR = "amount must be a positive number with at most 2 decimals, e.g. 12.50"
@@ -28,7 +28,15 @@ def parse_amount(text):
     if amount <= 0:
         raise ValueError(AMOUNT_ERROR)
 
-    pence = amount * 100
+    # Decimal normally rounds to 28 digits, which would hide extra decimals.
+    # Here a result that can't be exact (or is too big) is an error instead.
+    with localcontext() as context:
+        context.traps[Inexact] = True
+        try:
+            pence = amount * 100
+        except Inexact:  # also covers Overflow
+            raise ValueError(AMOUNT_ERROR)
+
     # If pence still has a fractional part, the input had more than 2 decimals.
     if pence != pence.to_integral_value():
         raise ValueError(AMOUNT_ERROR)

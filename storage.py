@@ -104,6 +104,16 @@ USER_COLUMNS = "id, email, name, role, password_hash, is_active, created_at"
 MAX_ID = 2**31 - 1
 
 
+# The largest OFFSET PostgreSQL takes (a bigint).
+MAX_OFFSET = 2**63 - 1
+
+
+def page_offset(page, page_size):
+    """How many rows to skip. Capped, so a huge page number is just a page
+    past the end (empty) and not a database error."""
+    return min((page - 1) * page_size, MAX_OFFSET)
+
+
 def create_user(database_url, email, name, role, password_hash):
     """Insert a user and return it as a dict. Writes NO audit row.
 
@@ -131,6 +141,8 @@ def get_user(database_url, user_id):
 
 def get_user_by_email(database_url, email):
     """Return the user with this email (ignoring case), or None."""
+    if "\x00" in email:  # PostgreSQL text can't hold a NUL, so nobody has it
+        return None
     with connect(database_url) as connection:
         return connection.execute(
             f"SELECT {USER_COLUMNS} FROM users WHERE email = lower(%s)",
@@ -144,7 +156,7 @@ def list_users(database_url, page, page_size):
         total = connection.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
         users = connection.execute(
             f"SELECT {USER_COLUMNS} FROM users ORDER BY id LIMIT %s OFFSET %s",
-            (page_size, (page - 1) * page_size),
+            (page_size, page_offset(page, page_size)),
         ).fetchall()
     return users, total
 
@@ -263,7 +275,7 @@ def list_clients(database_url, q, page, page_size):
         ).fetchone()["n"]
         clients = connection.execute(
             CLIENT_SELECT + where + " ORDER BY lower(c.name), c.id LIMIT %s OFFSET %s",
-            [*params, page_size, (page - 1) * page_size],
+            [*params, page_size, page_offset(page, page_size)],
         ).fetchall()
     return clients, total
 
@@ -492,7 +504,7 @@ def list_invoices(database_url, filters, today, page=None, page_size=None):
     order = " ORDER BY i.issue_date DESC, i.id DESC"
     limit, limit_params = "", []
     if page is not None:
-        limit, limit_params = " LIMIT %s OFFSET %s", [page_size, (page - 1) * page_size]
+        limit, limit_params = " LIMIT %s OFFSET %s", [page_size, page_offset(page, page_size)]
     with connect(database_url) as connection:
         totals = connection.execute(
             "SELECT count(*) AS n, COALESCE(sum(i.amount_pence), 0)::bigint AS pence,"
@@ -527,7 +539,7 @@ def list_audit(database_url, filters, page, page_size):
         rows = connection.execute(
             "SELECT * FROM audit_log" + where
             + " ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
-            [*params, page_size, (page - 1) * page_size],
+            [*params, page_size, page_offset(page, page_size)],
         ).fetchall()
     return rows, total
 
@@ -549,8 +561,10 @@ def write_audit(connection, actor, action, entity_type, entity_id, details):
 def log_login(database_url, user_id, user_email, ok):
     """Write the audit row for one login attempt (SPEC.md section 6.1).
 
-    user_id is None when nobody has the email that was tried.
+    user_id is None when nobody has the email that was tried. PostgreSQL text
+    can't hold a NUL character, so one is saved as U+FFFD, the usual stand-in.
     """
+    user_email = user_email.replace("\x00", "\ufffd")
     with connect(database_url) as connection:
         write_audit(
             connection,
