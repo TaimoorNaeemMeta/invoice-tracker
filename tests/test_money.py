@@ -16,7 +16,14 @@ def test_parse_amount_valid(text, expected):
     assert parse_amount(text) == expected
 
 
-@pytest.mark.parametrize("text", ["0", "-5", "abc", "1.234", "", "nan"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0", "-5", "abc", "1.234", "", "nan",
+        "12.5000000000000000000000000001",  # more digits than Decimal keeps by default
+        "1e999999",  # too big to multiply by 100
+    ],
+)
 def test_parse_amount_rejects_bad_input(text):
     with pytest.raises(ValueError) as error:
         parse_amount(text)

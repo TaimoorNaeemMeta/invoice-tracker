@@ -57,6 +57,21 @@ def test_admin_creates_staff_user_who_can_log_in(admin, client, database_url):
     }
 
 
+@pytest.mark.parametrize("name", ["", "   "])
+def test_blank_name_gives_400_on_create_and_patch(admin, staff, client, database_url, name):
+    message = {"detail": "user name can't be empty."}
+    user_url = f"/users/{staff['user']['id']}"
+
+    created = client.post("/users", json=new_user_body(name=name), headers=admin["headers"])
+    patched = client.patch(user_url, json={"name": name}, headers=admin["headers"])
+
+    for response in (created, patched):
+        assert response.status_code == 400
+        assert response.json() == message
+    assert storage.get_user_by_email(database_url, "new@example.com") is None
+    assert storage.get_user(database_url, staff["user"]["id"])["name"] == "Sam Staff"
+
+
 def test_list_users_ordered_by_id_with_paging(admin, staff, client):
     for n in range(3):
         client.post("/users", json=new_user_body(email=f"u{n}@example.com"), headers=admin["headers"])

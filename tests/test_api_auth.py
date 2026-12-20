@@ -85,6 +85,17 @@ def test_1000_character_password_gives_401_not_500(database_url, client):
     assert response.json() == LOGIN_FAILED
 
 
+def test_nul_character_in_email_gives_401_and_audit(database_url, client):
+    # PostgreSQL text can't hold a NUL, so the audit row shows U+FFFD instead.
+    response = client.post("/auth/login", json={"email": "a\x00@example.com", "password": "nope-nope"})
+
+    assert response.status_code == 401
+    assert response.json() == LOGIN_FAILED
+    [row] = audit_rows(database_url)
+    assert (row["action"], row["user_id"], row["entity_id"]) == ("login_failed", None, None)
+    assert row["user_email"] == "a\ufffd@example.com"
+
+
 def test_login_with_wrong_body_shape_gives_422(client):
     assert client.post("/auth/login", json={"email": "sam@example.com"}).status_code == 422
 
