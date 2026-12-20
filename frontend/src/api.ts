@@ -280,10 +280,11 @@ export interface Invoice {
   updated_at: string;
 }
 
-// The list also carries the total over ALL matching invoices.
+// The list also carries the total and overdue count over ALL matching invoices.
 export interface InvoiceList extends Paged<Invoice> {
   total_pence: number;
   total_display: string;
+  overdue_count: number;
 }
 
 // Filter values exactly as in the URL; "" means "not set".

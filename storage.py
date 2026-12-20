@@ -480,7 +480,9 @@ def _invoice_where(filters, today):
 
 
 def list_invoices(database_url, filters, today, page=None, page_size=None):
-    """Return (invoices, total matching, sum of pence over ALL matches).
+    """Return (invoices, total matching, sum of pence, overdue count).
+
+    The last three cover ALL matches, not just the page.
 
     Ordered by issue date newest first, then id newest first. Without a
     page, every matching invoice is returned (the CSV export uses that).
@@ -493,14 +495,15 @@ def list_invoices(database_url, filters, today, page=None, page_size=None):
         limit, limit_params = " LIMIT %s OFFSET %s", [page_size, (page - 1) * page_size]
     with connect(database_url) as connection:
         totals = connection.execute(
-            "SELECT count(*) AS n, COALESCE(sum(i.amount_pence), 0)::bigint AS pence"
+            "SELECT count(*) AS n, COALESCE(sum(i.amount_pence), 0)::bigint AS pence,"
+            " count(*) FILTER (WHERE i.status = 'sent' AND i.due_date < %s) AS overdue"
             + from_part + where,
-            params,
+            [today, *params],
         ).fetchone()
         rows = connection.execute(
             INVOICE_SELECT + where + order + limit, [*params, *limit_params]
         ).fetchall()
-    return rows, totals["n"], totals["pence"]
+    return rows, totals["n"], totals["pence"], totals["overdue"]
 
 
 # ---------------------------------------------------------------- audit

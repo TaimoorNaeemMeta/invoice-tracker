@@ -257,7 +257,7 @@ An unknown email, a wrong password and an inactive user **all** give the same `4
 | `client_id` | only this client's invoices |
 | `issued_from`, `issued_to` | issue_date range, inclusive (`YYYY-MM-DD`) |
 
-The list is ordered by `issue_date` newest first, then `id` newest first. On top of the paging fields (5.2), the response includes `"total_pence"` and `"total_display"`: the sum over **all** matching invoices, not just the current page.
+The list is ordered by `issue_date` newest first, then `id` newest first. On top of the paging fields (5.2), the response includes `"total_pence"` and `"total_display"`: the sum over **all** matching invoices, not just the current page. It also includes `"overdue_count"` (an integer): how many of **all** matching invoices are overdue (section 2.3), across all pages, not just the current page. It is `0` when none are.
 
 In `q`, escape `%`, `_` and `\` before using it in `ILIKE` (`ILIKE %s ESCAPE '\'`). Searching for `50%` must only match text that contains "50%".
 
@@ -413,7 +413,7 @@ Run them with `python -m pytest`. Tests use `TEST_DATABASE_URL` and never touch 
 - I4 PATCH changes only the fields sent. A PATCH where due < issue (with only `due_date` sent) gives 400. Sending `number` gives 422.
 - I5 Overdue: a `sent` invoice due yesterday has `is_overdue: true`. A `paid` invoice due yesterday has `false`. `?status=overdue` returns only the first.
 - I6 Search: `q` matches number, client name and description. `q=50%` does not match `500`. `client_id`, `status`, and the `issued_from`/`issued_to` filters (inclusive at both ends) all work, alone and combined.
-- I7 Paging and `total_pence` cover all matches, not just the page. Order is issue_date newest first.
+- I7 Paging, `total_pence` and `overdue_count` cover all matches, not just the page. `overdue_count` follows the filters and is 0 for an empty list. Order is issue_date newest first.
 - I8 Staff delete returns 403. Admin delete of a `draft` returns 200 and the deleted invoice, and a get afterwards returns 404. Admin delete of a `sent`, a `paid` and a `void` invoice each return 409 `only draft invoices can be deleted; void it instead.`; each invoice still exists, and no `delete` audit row is written.
 - I9 Get, patch or delete of a missing id returns 404. Staff deleting a missing id gets 403 (the order of checks in section 7).
 
@@ -511,7 +511,7 @@ These rules are the same as in the expense tracker. The page only talks to the A
 
 - **Token:** kept in React context and in `sessionStorage`, so a page refresh keeps you logged in and closing the tab logs you out. Every call in `api.ts` adds the `Authorization` header. On any 401, `api.ts` clears the token and sends you to `/login`.
 - **Routes:** `/login`, `/invoices`, `/invoices/new`, `/invoices/:id`, `/clients`, `/users`, `/audit`. Every route except `/login` needs a token. `/users` and `/audit` show `Admin only.` to staff. Their nav links and the Delete buttons are hidden for staff. The API still enforces all of this.
-- **Invoices page:** a search box (`q`), a status drop-down (including Overdue), a client drop-down, from/to date inputs, a table (Number, Client, Issue, Due, Status with an "Overdue" badge, Amount, Created by), Previous/Next paging with "Page 2 of 3", the filtered total, and an **Export CSV** button. The export button fetches with the token and saves the file through a Blob, because a plain link can't send the token. Filters are kept in the URL query string, so a refresh keeps them.
+- **Invoices page:** a search box (`q`), a status drop-down (including Overdue), a client drop-down, from/to date inputs, a table (Number, Client, Issue, Due, Status with an "Overdue" badge, Amount, Created by), Previous/Next paging with "Page 2 of 3", the filtered total with `N overdue` next to it (`overdue_count` from the API, e.g. `3 overdue`, also shown when it is 0), and an **Export CSV** button. The export button fetches with the token and saves the file through a Blob, because a plain link can't send the token. Filters are kept in the URL query string, so a refresh keeps them.
 - **Invoice form:** client drop-down, amount, issue date, due date, description, status. For a new invoice it shows "New invoice". When editing it shows the number. It sends `POST` or `PATCH`, sending only the fields that changed.
 - **Errors:** a 400, 404 or 409 shows `detail` in red. A 422 shows `Please check the form.` A network failure shows `Can't reach the API. Is 'uvicorn api:app --reload' running?`
 - **Delete** is shown only to admins, and only on `draft` invoices. It asks `Delete INV-0012? This can't be undone.` (`window.confirm`), unlike the expense tracker, because deleted invoices can't be re-created with the same number.
