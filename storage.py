@@ -1,7 +1,7 @@
 """Database helpers: everything that talks to PostgreSQL lives here.
 
 Every function takes the database URL as its first argument (for example
-postgresql://invoices:invoices@localhost:5433/invoices), so the tests can use
+postgresql://invoices:YOUR_PASSWORD@localhost:5433/invoices), so the tests can use
 a separate test database instead of the real one.
 Nothing in this file prints anything; it only returns values.
 """

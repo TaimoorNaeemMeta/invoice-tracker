@@ -11,12 +11,16 @@ services:
     image: postgres:17
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # No default: without a password in .env, Docker Compose stops with this message.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
       # Port 5433 on this computer -> port 5432 inside the container.
       # 5432 on this computer is already used by the expense tracker's database.
-      - "5433:5432"
+      # 127.0.0.1 and [::1] mean "this computer only" (IPv4 and IPv6). Without them
+      # Docker would let other computers on the network connect to the database.
+      - "127.0.0.1:5433:5432"
+      - "[::1]:5433:5432"
     volumes:
       # The data lives in a Docker volume, so it survives "docker compose down".
       - pgdata:/var/lib/postgresql/data

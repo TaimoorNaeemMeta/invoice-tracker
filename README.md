@@ -2,7 +2,7 @@
 
 A small web app for a team to record the invoices it sends to clients. People log in, and their role (**admin** or **staff**) decides what they may do. Every change and every login attempt is written to an audit log, and the invoice list can be downloaded as a CSV file that opens safely in Excel.
 
-**Stack:** Python · FastAPI · PostgreSQL (raw SQL with `psycopg`, no ORM) · bcrypt + JWT · React · TypeScript · Vite · Docker · pytest (183 tests)
+**Stack:** Python · FastAPI · PostgreSQL (raw SQL with `psycopg`, no ORM) · bcrypt + JWT · React · TypeScript · Vite · Docker · pytest (234 tests)
 
 ## Features
 
@@ -41,12 +41,13 @@ The backend is a few flat modules, each with one job:
 
 You need Docker, Python 3.11 or newer, and Node.js. The commands below are for Windows; on macOS or Linux, use `cp` instead of `copy` and `source .venv/bin/activate`.
 
-1. **Settings.** Copy the example file, then put your own random `JWT_SECRET` (at least 32 characters) in `.env`:
+1. **Settings.** Copy the example file, then make two random values: one for the database password, one for `JWT_SECRET` (at least 32 characters). In `.env`, put the password in `POSTGRES_PASSWORD` and in both URLs, instead of `YOUR_PASSWORD`:
    ```
    copy .env.example .env
+   python -c "import secrets; print(secrets.token_urlsafe(24))"
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-2. **Database.** This starts PostgreSQL on port 5433 and creates the main and test databases:
+2. **Database.** This starts PostgreSQL on port 5433, reachable from this computer only, and creates the main and test databases:
    ```
    docker compose up -d
    ```
@@ -79,7 +80,7 @@ docker compose up -d
 python -m pytest
 ```
 
-The **183 tests** run against a separate `invoices_test` database, which is emptied before each test. They read `TEST_DATABASE_URL` and refuse to run if it equals `DATABASE_URL`, so the real data is never touched.
+The **234 tests** run against a separate `invoices_test` database, which is emptied before each test. They read `TEST_DATABASE_URL` and refuse to run if it equals `DATABASE_URL`, so the real data is never touched.
 
 | File | What it covers |
 |---|---|
@@ -88,6 +89,7 @@ The **183 tests** run against a separate `invoices_test` database, which is empt
 | `test_api_users.py`, `test_api_clients.py`, `test_api_invoices.py` | Every endpoint: success, validation, 403/404/409, paging, search escaping, numbering |
 | `test_api_audit.py` | Exact audit rows for create, update and delete, and **atomicity** (a failed audit insert saves nothing) |
 | `test_api_export.py`, `test_api_cors.py` | CSV format, BOM, filters, the formula guard; CORS rules |
+| `test_setup.py` | The database port is open to this computer only, and no database password is published |
 
 The frontend has no unit tests. The type check, `npm run build` in `frontend/`, must pass with no TypeScript errors.
 
