@@ -436,6 +436,13 @@ Run them with `python -m pytest`. Tests use `TEST_DATABASE_URL` and never touch 
 
 **`test_api_cors.py`**: the two CORS tests from the expense tracker, plus a preflight check that `Authorization` is in the allowed headers.
 
+### 9.4 Setup tests
+
+**`test_setup.py`** reads the setup files as text and needs no database.
+- D1 `docker-compose.yml` publishes port 5433 on `127.0.0.1` and `[::1]`, and publishes nothing else.
+- D2 `docker-compose.yml` requires `POSTGRES_PASSWORD` and has no default for it.
+- D3 `.env.example` has a blank `POSTGRES_PASSWORD`, and both URLs hold the placeholder `YOUR_PASSWORD`.
+
 The frontend has no unit tests. `npm run build` must pass with no TypeScript errors.
 
 ---
@@ -454,7 +461,7 @@ invoice-tracker/
 ├── money.py            # copied from the expense tracker
 ├── validation.py       # parse_date, parse_status, parse_role, check_email, ... (raise ValueError with section 7 text)
 ├── create_admin.py     # section 3.3
-├── docker-compose.yml  # postgres:17, as in the expense tracker, but published on host port 5433
+├── docker-compose.yml  # postgres:17, as in the expense tracker, but published on host port 5433, on this computer only
 ├── db/init.sql         # CREATE DATABASE invoices_test;
 ├── .env.example
 ├── pytest.ini
@@ -481,22 +488,26 @@ These rules carry over from the expense tracker. Only `api.py` knows about HTTP.
 
 ```
 POSTGRES_USER=invoices
-POSTGRES_PASSWORD=invoices
+POSTGRES_PASSWORD=
 POSTGRES_DB=invoices
-DATABASE_URL=postgresql://invoices:invoices@localhost:5433/invoices
-TEST_DATABASE_URL=postgresql://invoices:invoices@localhost:5433/invoices_test
+DATABASE_URL=postgresql://invoices:YOUR_PASSWORD@localhost:5433/invoices
+TEST_DATABASE_URL=postgresql://invoices:YOUR_PASSWORD@localhost:5433/invoices_test
 JWT_SECRET=change-me-to-a-long-random-string-at-least-32-chars
 TOKEN_HOURS=8
 ```
 
-**Port 5433.** The expense tracker's PostgreSQL already uses port 5432 on this machine. This project's `docker-compose.yml` publishes `"5433:5432"`: port 5433 on your computer goes to the normal port 5432 inside the container. Both databases can run at the same time. Only the host side changes; inside the container PostgreSQL still listens on 5432.
+**Port 5433.** The expense tracker's PostgreSQL already uses port 5432 on this machine. This project's `docker-compose.yml` publishes `"127.0.0.1:5433:5432"` and `"[::1]:5433:5432"`: port 5433 on your computer goes to the normal port 5432 inside the container. Both databases can run at the same time. Only the host side changes; inside the container PostgreSQL still listens on 5432.
+
+**This computer only.** Every published port must start with `127.0.0.1:` or `[::1]:`. A plain `"5433:5432"` would let other computers on the network connect to the database. Both addresses are published because `localhost` can mean either one.
+
+**Database password.** `.env.example` leaves `POSTGRES_PASSWORD` blank, because a password in the repository is public. Choose your own (`python -c "import secrets; print(secrets.token_urlsafe(24))"`) and put it in both URLs too, instead of `YOUR_PASSWORD`. If it is missing or blank, `docker compose up` stops with an error that includes `POSTGRES_PASSWORD must be set in .env`. PostgreSQL only reads this value when the volume is first created. To change it later, run `docker compose exec postgres psql -U invoices`, type `\password`, then update `.env`.
 
 `.env` is git-ignored. You can generate a secret with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 
 ### 10.3 Commands
 
 ```
-copy .env.example .env
+copy .env.example .env                  # then fill in the password and JWT_SECRET (10.2)
 docker compose up -d
 python -m venv .venv && .venv\Scripts\activate
 pip install fastapi uvicorn "psycopg[binary]" python-dotenv bcrypt PyJWT pytest httpx2
